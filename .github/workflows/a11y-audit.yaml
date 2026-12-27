@@ -3,20 +3,8 @@ name: 'Accessibility Audit'
 
 on:
   pull_request:
-    paths:
-      - 'src/**'
-      - 'a11y/**'
-      - 'public/**'
-      - 'index.html'
-      - 'package*.json'
   push:
     branches: [master, main]
-    paths:
-      - 'src/**'
-      - 'a11y/**'
-      - 'public/**'
-      - 'index.html'
-      - 'package*.json'
   schedule:
     - cron: '0 6 * * 1'
   workflow_dispatch:
@@ -37,8 +25,38 @@ jobs:
       - name: Check out repository
         # actions/checkout v7.0.1
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+
+      # The ruleset requires the axe-core context on every PR, so this
+      # workflow must always start and report; docs-only changes skip
+      # the audit itself instead of never triggering the workflow (a
+      # paths: filter leaves the required context pending forever).
+      - name: Detect app-path changes
+        id: detect
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          base="$BASE_SHA"
+          if [ -z "$base" ] || [[ "$base" =~ ^0+$ ]]; then
+            base="$BEFORE_SHA"
+          fi
+          if [ -z "$base" ] || [[ "$base" =~ ^0+$ ]]; then
+            echo "relevant=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --name-only "$base" "$HEAD_SHA" -- src a11y public \
+            index.html package.json package-lock.json .nvmrc | grep -q .; then
+            echo "relevant=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "relevant=false" >> "$GITHUB_OUTPUT"
+            echo "No app-path changes in this pull request; skipping the audit."
+          fi
 
       - name: Set up Node
+        if: steps.detect.outputs.relevant == 'true'
         # actions/setup-node v7.0.0
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
@@ -46,6 +64,7 @@ jobs:
           cache: npm
 
       - name: Install dependencies
+        if: steps.detect.outputs.relevant == 'true'
         run: npm ci
 
       - name: Resolve Playwright version
@@ -63,16 +82,19 @@ jobs:
           key: playwright-${{ steps.playwright.outputs.version }}
 
       - name: Install Playwright Chromium system dependencies
+        if: steps.detect.outputs.relevant == 'true'
         run: npx playwright install --with-deps chromium
 
       - name: Build production bundle
+        if: steps.detect.outputs.relevant == 'true'
         run: npm run build
 
       - name: Run axe-core audit against all routes and viewports
+        if: steps.detect.outputs.relevant == 'true'
         run: npm run test:a11y
 
       - name: Upload axe-core results
-        if: always()
+        if: always() && steps.detect.outputs.relevant == 'true'
         # actions/upload-artifact v4.6.2
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
